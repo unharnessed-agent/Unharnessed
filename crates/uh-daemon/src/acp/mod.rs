@@ -388,9 +388,7 @@ async fn teardown(state: &Arc<Mutex<ConnectionState>>, mode: &AcpModeState) {
     let Some(mut entry) = entry else {
         return;
     };
-    entry.session.abort_auto_compaction();
-    entry.session.agent().abort();
-    entry.session.agent().clear_all_queues();
+    entry.session.request_cancel();
     entry.session.agent().wait_for_idle().await;
     if let Some(task) = entry.prompt_task.take() {
         let _ = task.await;
@@ -532,7 +530,7 @@ async fn handle_notification(method: String, params: Value, state: Arc<Mutex<Con
     // Only cancel the addressed session: aborting unconditionally would kill
     // whichever turn happens to be running, and leave the real turn's stop
     // reason wrong.
-    let (session, idle, stop) = {
+    let stop = {
         let state = state.lock().await;
         let Some(entry) = state
             .session
@@ -547,34 +545,20 @@ async fn handle_notification(method: String, params: Value, state: Arc<Mutex<Con
         // The same lock gates wake admission and clears the cancelled
         // turn. Silence even a completion already signalled to the watcher
         // before either can run, then do the async cleanup outside the lock.
-        let idle = entry.prompt_task.is_none();
-        if !idle {
+        let stop = entry.session.stop_background_cells();
+        if entry.prompt_task.is_some() {
+            // The flag AND the aborts go under the lock that releases and
+            // admits turns: neither a stale flag nor a late abort may reach
+            // the next prompt or wake.
             entry.session.request_cancel();
         }
-        (
-            entry.session.clone(),
-            idle,
-            entry.session.stop_background_cells(),
-        )
+        stop
     };
-    if idle {
-        // No turn to stop: what still runs is the cells left in the
-        // background. They stop, and their outcomes start no turn (they come
-        // with the next ipython result); `bash()` commands keep running.
-        stop.await;
-        return;
-    }
-    // TS `requestAbort` aborts the in-flight auto-compaction too, not
-    // just the agent loop: an arm summarizer must not outlive the turn
-    // it was cancelling.
-    session.abort_auto_compaction();
-    session.agent().abort();
-    session.agent().clear_all_queues();
     // The cancel stops the session's work, the cells an earlier turn left in
-    // the background included: they stop quietly (their reports come with
-    // the next ipython result) and start no turn of their own. A cell the
-    // aborted call itself stops takes no second interrupt; `bash()`
-    // commands keep running.
+    // the background included, also when no turn runs: they stop quietly
+    // (their reports come with the next ipython result) and start no turn of
+    // their own. A cell the aborted call itself stops takes no second
+    // interrupt; `bash()` commands keep running.
     stop.await;
 }
 
@@ -861,10 +845,10 @@ async fn handle_session_close(
         if state.session_close_in_flight {
             None
         } else {
-            match state.session.take() {
+            match state.session.as_ref() {
                 Some(entry) if entry.session.id == session_id => {
                     state.session_close_in_flight = true;
-                    Some(entry)
+                    state.session.take()
                 }
                 _ => {
                     let _ = tx.send(internal_error(
@@ -883,9 +867,7 @@ async fn handle_session_close(
         ));
         return;
     };
-    entry.session.abort_auto_compaction();
-    entry.session.agent().abort();
-    entry.session.agent().clear_all_queues();
+    entry.session.request_cancel();
     entry.session.agent().wait_for_idle().await;
     // The cancelled prompt resolves before the close response: the turn task
     // is awaited first and its frames already sit in the write queue.
