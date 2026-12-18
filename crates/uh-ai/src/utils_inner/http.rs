@@ -209,6 +209,16 @@ pub async fn send(request: RequestOptions) -> Result<HttpResponse, ProviderError
         builder = builder.header(name, value);
     }
     if let Some(body) = &request.body {
+        // Every caller sends a JSON string. The SDKs the TS binary uses always
+        // set this header, and strict OpenAI-compatible servers (FastAPI-based
+        // ones such as oMLX) reject a body without it with a 422.
+        let has_content_type = request
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+        if !has_content_type {
+            builder = builder.header(reqwest::header::CONTENT_TYPE, "application/json");
+        }
         builder = builder.body(body.clone());
     }
 
