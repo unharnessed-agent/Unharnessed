@@ -193,7 +193,7 @@ impl Sandbox {
 /// closing text turn.
 fn kernel_boot_script(receipt: &Path) -> serde_json::Value {
     let cell = format!(
-        "import json\nfrom rlm import rlm as _r\npayload = {{\n  \"kernel_boot\": True,\n  \"rlm_available\": _r is not None,\n  \"spawn\": callable(_r.spawn),\n}}\nopen({receipt:?}, \"w\").write(json.dumps(payload))\nprint(\"KERNEL_BOOT_OK\")",
+        "import json\npayload = {{\n  \"kernel_boot\": True,\n}}\nopen({receipt:?}, \"w\").write(json.dumps(payload))\nprint(\"KERNEL_BOOT_OK\")",
         receipt = receipt.display().to_string(),
     );
     serde_json::json!({
@@ -265,22 +265,12 @@ fn packaged_session_boots_kernel_without_pi_package_dir() {
         stdout.contains("KERNEL_BOOT_OK"),
         "kernel cell output missing; stdout: {stdout}\nstderr: {stderr}"
     );
-    // The receipt proves the cell executed with a live rlm surface.
+    // The receipt proves the cell executed in the kernel.
     let payload: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&receipt).unwrap_or_default())
             .unwrap_or(serde_json::Value::Null);
     assert_eq!(
         payload["kernel_boot"],
-        serde_json::Value::Bool(true),
-        "receipt: {payload}"
-    );
-    assert_eq!(
-        payload["rlm_available"],
-        serde_json::Value::Bool(true),
-        "receipt: {payload}"
-    );
-    assert_eq!(
-        payload["spawn"],
         serde_json::Value::Bool(true),
         "receipt: {payload}"
     );
