@@ -23,6 +23,7 @@ import io
 import json
 import os
 import re
+import sys
 import threading
 import time
 from contextlib import AsyncExitStack
@@ -68,6 +69,15 @@ _MAX_TOOL_SEARCH_SERVERS = 8
 # entries. Never applied to live tool schemas or results — argument names there
 # are server-defined and legitimately credential-like.
 _SECRET_KEY_PATTERN = re.compile(r"token|secret|password|credential|authorization|api[_-]?key|private[_-]?key", re.I)
+
+
+def __getattr__(name: str) -> Any:
+    """Answer for the SDK package once a cell imported it: `import mcp` in a
+    cell gives this module (`repl._import_mcp_client`)."""
+    sdk = sys.modules.get("mcp")
+    if sdk is not None and not name.startswith("_") and hasattr(sdk, name):
+        return getattr(sdk, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class McpStartupError(RuntimeError):

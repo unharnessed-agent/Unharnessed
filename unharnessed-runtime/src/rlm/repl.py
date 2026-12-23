@@ -1249,30 +1249,35 @@ def _interrupt_event(cell_id: str, exc: BaseException) -> dict[str, Any]:
     return {"event": "error", "id": cell_id, "ename": "KeyboardInterrupt", "evalue": "", "traceback": lines}
 
 
-def _keep_mcp_client(tree: ast.Module) -> None:
-    """Drop a top-level plain `import mcp` while the `rlm.mcp` client is loaded.
+def _import_mcp_client(tree: ast.Module) -> None:
+    """Make a cell's `import mcp` end on the pre-imported client (`rlm.mcp`).
 
-    Models often start a cell with `import mcp`, which rebinds the pre-imported
-    client to the MCP SDK package of the same name, so every `mcp.call_tool`
-    after it fails. `import mcp as ...` and `from mcp import ...` still reach the SDK.
+    Models write it by habit, and it rebound `mcp` to the SDK package of the
+    same name: every `mcp.call_tool` after it failed. The SDK is still
+    imported, and the client answers for it (`rlm.mcp.__getattr__`), so
+    `mcp.ClientSession` and `import mcp.types` keep working.
+    `import mcp as sdk` and `from mcp import ...` are left alone.
     """
     if "rlm.mcp" not in sys.modules:
         return
-    body: list[ast.stmt] = []
-    for node in tree.body:
-        if isinstance(node, ast.Import):
-            node.names = [alias for alias in node.names if alias.name != "mcp" or alias.asname is not None]
-            if not node.names:
-                continue
-        body.append(node)
-    tree.body = body
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Import):
+            continue
+        names: list[ast.alias] = []
+        for alias in node.names:
+            if alias.asname is None and alias.name.partition(".")[0] == "mcp":
+                alias.asname = "mcp"
+                names += [alias, ast.copy_location(ast.alias("rlm.mcp", "mcp"), alias)]
+            else:
+                names.append(alias)
+        node.names = names
 
 
 def _compile_cell(code: str, filename: str) -> tuple[list[types.CodeType], bool]:
     """Compile a cell; a trailing expression compiles separately in eval mode."""
     linecache.cache[filename] = (len(code), None, code.splitlines(keepends=True), filename)
     tree = ast.parse(code, filename)
-    _keep_mcp_client(tree)
+    _import_mcp_client(tree)
     trailing: ast.Expression | None = None
     if tree.body and isinstance(tree.body[-1], ast.Expr):
         trailing = ast.Expression(tree.body.pop().value)
