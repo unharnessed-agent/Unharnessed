@@ -1,9 +1,7 @@
 //! The Anthropic login's localhost callback server (TS
 //! `anthropic.ts`'s `startCallbackServer` + `oauth-page.ts`): one
 //! listener on the registered redirect port serving the callback
-//! route with the product's success/error pages. The Google
-//! Antigravity login runs the same server on its own
-//! [`CallbackRoute`]. Only a matching
+//! route with the product's success/error pages. Only a matching
 //! redirect settles the login — an OAuth error response, a missing
 //! code or state, or an unknown route answers its page and keeps
 //! waiting (TS calls `settleWait` on success only). A bind failure is

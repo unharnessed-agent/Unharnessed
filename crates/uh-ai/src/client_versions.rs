@@ -1,13 +1,12 @@
-//! The client versions subscription requests claim: Claude Code's on an
-//! Anthropic login, Antigravity's on a Google one. Each backend refuses
-//! clients older than a minimum that moves with its releases, so a
-//! compiled version goes stale. The version claimed is the highest of
-//! the compiled floor, the client's latest published version (looked up
-//! in the background at most once a day and kept in the models cache
-//! dir), and, for Claude Code, the version an API refusal asks for.
+//! The client version subscription requests claim: Claude Code's on an
+//! Anthropic login. The backend refuses clients older than a minimum that
+//! moves with its releases, so a compiled version goes stale. The version
+//! claimed is the highest of the compiled floor, the client's latest
+//! published version (looked up in the background at most once a day and
+//! kept in the models cache dir), and the version an API refusal asks for.
 //!
-//! `UNHARNESSED_CLAUDE_CODE_VERSION` and `UNHARNESSED_ANTIGRAVITY_VERSION`
-//! override the claim; `UNHARNESSED_OFFLINE` stops the lookups.
+//! `UNHARNESSED_CLAUDE_CODE_VERSION` overrides the claim;
+//! `UNHARNESSED_OFFLINE` stops the lookups.
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -28,7 +27,6 @@ const LOOKUP_TIMEOUT_MS: u64 = 5_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Client {
     ClaudeCode,
-    Antigravity,
 }
 
 struct Tracked {
@@ -42,17 +40,11 @@ struct Tracked {
 struct State {
     cache_dir: Option<PathBuf>,
     claude_code: Tracked,
-    antigravity: Tracked,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
     cache_dir: None,
     claude_code: Tracked {
-        version: None,
-        checked_at_ms: 0,
-        looking_up: false,
-    },
-    antigravity: Tracked {
         version: None,
         checked_at_ms: 0,
         looking_up: false,
@@ -69,18 +61,17 @@ pub fn set_cache_dir(dir: &Path) {
     let mut state = lock();
     if state.cache_dir.as_deref() != Some(dir) {
         state.cache_dir = Some(dir.to_path_buf());
-        for client in [Client::ClaudeCode, Client::Antigravity] {
-            let cached = std::fs::read_to_string(dir.join(client.cache_file()))
-                .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-            let Some(cached) = cached else {
-                continue;
-            };
-            let tracked = client.tracked(&mut state);
-            tracked.checked_at_ms = cached["checkedAtMs"].as_u64().unwrap_or(0);
-            if let Some(version) = cached["version"].as_str() {
-                client.raise(tracked, version);
-            }
+        let client = Client::ClaudeCode;
+        let cached = std::fs::read_to_string(dir.join(client.cache_file()))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let Some(cached) = cached else {
+            return;
+        };
+        let tracked = client.tracked(&mut state);
+        tracked.checked_at_ms = cached["checkedAtMs"].as_u64().unwrap_or(0);
+        if let Some(version) = cached["version"].as_str() {
+            client.raise(tracked, version);
         }
     }
 }
@@ -90,38 +81,32 @@ impl Client {
     const fn floor(self) -> &'static str {
         match self {
             Client::ClaudeCode => "2.1.319",
-            Client::Antigravity => "2.31.0",
         }
     }
 
     const fn env(self) -> &'static str {
         match self {
             Client::ClaudeCode => "UNHARNESSED_CLAUDE_CODE_VERSION",
-            Client::Antigravity => "UNHARNESSED_ANTIGRAVITY_VERSION",
         }
     }
 
     const fn cache_file(self) -> &'static str {
         match self {
             Client::ClaudeCode => "claude-code-version.json",
-            Client::Antigravity => "antigravity-version.json",
         }
     }
 
     /// Where the client's latest version is published: the npm
-    /// registry's `latest` tag, and the manifest Antigravity's own
-    /// updater reads.
+    /// registry's `latest` tag.
     const fn published_at(self) -> &'static str {
         match self {
             Client::ClaudeCode => "https://registry.npmjs.org/@anthropic-ai%2Fclaude-code/latest",
-            Client::Antigravity => "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/manifest/latest-arm64-mac.yml",
         }
     }
 
     fn tracked(self, state: &mut State) -> &mut Tracked {
         match self {
             Client::ClaudeCode => &mut state.claude_code,
-            Client::Antigravity => &mut state.antigravity,
         }
     }
 
@@ -216,7 +201,6 @@ impl Client {
         let body = response.read_all_text().await.ok()?;
         match self {
             Client::ClaudeCode => registry_version(&body),
-            Client::Antigravity => manifest_version(&body),
         }
     }
 
@@ -225,7 +209,6 @@ impl Client {
     fn store(self, state: &State) {
         let tracked = match self {
             Client::ClaudeCode => &state.claude_code,
-            Client::Antigravity => &state.antigravity,
         };
         if let Some(dir) = &state.cache_dir {
             let version = tracked.version.as_deref().unwrap_or(self.floor());
@@ -271,16 +254,6 @@ fn required_version(refusal: &str) -> Option<String> {
 fn registry_version(body: &str) -> Option<String> {
     let package: Value = serde_json::from_str(body).ok()?;
     let version = package["version"].as_str()?.trim();
-    is_version(version).then(|| version.to_string())
-}
-
-/// The version of an updater manifest: its top-level `version:` line.
-fn manifest_version(body: &str) -> Option<String> {
-    let version = body
-        .lines()
-        .find_map(|line| line.strip_prefix("version:"))?
-        .trim()
-        .trim_matches(['"', '\'']);
     is_version(version).then(|| version.to_string())
 }
 
@@ -342,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn published_versions_are_read_from_both_sources() {
+    fn the_published_version_is_read_from_the_registry() {
         assert_eq!(
             registry_version(r#"{"name":"@anthropic-ai/claude-code","version":"2.1.322"}"#)
                 .as_deref(),
@@ -351,16 +324,6 @@ mod tests {
         assert_eq!(registry_version(r#"{"version":"2.2.0-beta.1"}"#), None);
         assert_eq!(registry_version(r#"{"error":"Not found"}"#), None);
         assert_eq!(registry_version("<html>502</html>"), None);
-
-        let manifest = "version: 2.31.0\nfiles:\n  - url: https://example/Antigravity.zip\n    version: 9.9.9\npath: Antigravity.zip\n";
-        assert_eq!(manifest_version(manifest).as_deref(), Some("2.31.0"));
-        assert_eq!(
-            manifest_version("path: a.zip\nversion: '2.32.1'\n").as_deref(),
-            Some("2.32.1")
-        );
-        assert_eq!(manifest_version("releaseVersion: 2.31.0\n"), None);
-        assert_eq!(manifest_version("version: latest\n"), None);
-        assert_eq!(manifest_version("<html>404</html>"), None);
     }
 
     #[test]

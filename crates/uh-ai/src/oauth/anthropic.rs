@@ -156,8 +156,7 @@ fn authorization_url(challenge: &str, verifier: &str) -> String {
 /// browser callback against the manual paste, then the prompt
 /// fallback. The tick re-checks the cooperative cancel between poll
 /// steps. `verifier` is the state the redirect must echo and
-/// `redirect_uri` the prompt's example (the Google Antigravity login
-/// waits the same way).
+/// `redirect_uri` the prompt's example.
 pub(super) async fn wait_for_code(
     server: &AnthropicCallbackServer,
     ui: &dyn OAuthLoginUi,

@@ -312,7 +312,6 @@ Unharnessed is free. Sign in with your browser from the panel, and requests draw
 | **Claude** | Pro / Max |
 | **ChatGPT** | Plus / Pro |
 | **GitHub Copilot** | your Copilot plan |
-| **Google AI** | Pro / Ultra |
 | **Grok** | xAI account |
 
 <details>
