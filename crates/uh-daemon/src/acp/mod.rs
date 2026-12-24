@@ -48,7 +48,9 @@ mod steer;
 mod types;
 mod usage;
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -96,7 +98,19 @@ pub struct AcpOptions {
     /// The provider logins (the composition root's flows over the agent
     /// dir), served as `_unharnessed/providers/*`.
     pub provider_auth: Arc<dyn crate::provider_auth::ProviderAuthCommands>,
+    /// The session file's lease, released once its engine is done.
+    pub lease: Option<crate::lease::SessionLease>,
+    /// Builds what another conversation is served on.
+    pub open: OpenConversation,
 }
+
+/// The composition root's builder of another conversation: the saved one
+/// in a file (in the folder it was started in), or a new one.
+pub type OpenConversation = Box<
+    dyn Fn(
+        Option<PathBuf>,
+    ) -> Pin<Box<dyn Future<Output = std::result::Result<AcpOptions, String>>>>,
+>;
 
 /// The hosted-session slot plus the in-flight admission bookkeeping.
 #[derive(Default)]
@@ -192,7 +206,7 @@ struct SessionEntry {
 ///
 /// Never errors: parse failures answer on stdout and stdin close settles
 /// the loop (the `Result` return keeps the stdio entry points uniform).
-pub async fn run_acp_mode(options: AcpOptions) -> Result<i32> {
+pub async fn run_acp_mode(mut options: AcpOptions) -> Result<i32> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
@@ -209,7 +223,34 @@ pub async fn run_acp_mode(options: AcpOptions) -> Result<i32> {
             }
         }
     });
+    let mut stdin = BufReader::new(tokio::io::stdin());
+    let terminated = terminated();
+    tokio::pin!(terminated);
+    // The engine holds one conversation: a request for another one is
+    // served on the engine built for it, the rest of the input after it.
+    let mut first = None;
+    while let Some((next, request)) =
+        serve(options, first.take(), &mut stdin, terminated.as_mut(), &tx).await
+    {
+        options = next;
+        first = Some(request);
+    }
+    drop(tx);
+    let _ = writer.await;
+    Ok(0)
+}
 
+/// Serve one conversation, `first` before what stdin brings. Answers the
+/// request that opens another one, with what to serve it on; `None` when
+/// the client disconnected or SIGTERM came.
+async fn serve(
+    options: AcpOptions,
+    mut first: Option<Incoming>,
+    stdin: &mut BufReader<tokio::io::Stdin>,
+    mut terminated: Pin<&mut impl Future<Output = ()>>,
+    tx: &producer::FrameSink,
+) -> Option<(AcpOptions, Incoming)> {
+    let mut other = None;
     let state = Arc::new(Mutex::new(ConnectionState::default()));
     let service_tier =
         uh_core::settings::SettingsManager::create(&options.actual_cwd, &options.agent_dir)
@@ -244,28 +285,58 @@ pub async fn run_acp_mode(options: AcpOptions) -> Result<i32> {
         mode.clone(),
         providers.auth_changes(),
     ));
-    let mut stdin = BufReader::new(tokio::io::stdin());
     let mut line = String::new();
-    let terminated = terminated();
-    tokio::pin!(terminated);
+    let mut served = false;
     loop {
-        line.clear();
-        tokio::select! {
-            read = stdin.read_line(&mut line) => match read {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            },
-            () = &mut terminated => break,
-        }
-        if line.trim().is_empty() {
-            continue;
-        }
-        let request = match jsonrpc::parse_line(&line) {
-            Ok(incoming) => incoming,
-            Err(error_response) => {
-                let _ = tx.send(error_response);
+        let request = if let Some(request) = first.take() {
+            request
+        } else {
+            line.clear();
+            tokio::select! {
+                read = stdin.read_line(&mut line) => match read {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                },
+                () = &mut terminated => break,
+            }
+            if line.trim().is_empty() {
                 continue;
             }
+            let request = match jsonrpc::parse_line(&line) {
+                Ok(incoming) => incoming,
+                Err(error_response) => {
+                    let _ = tx.send(error_response);
+                    continue;
+                }
+            };
+            if let Some((id, conversation)) =
+                other_conversation(&request, served, &state, &mode).await
+            {
+                let opened = match conversation {
+                    Ok(conversation) => tokio::select! {
+                        opened = (options.open)(conversation) => opened,
+                        () = &mut terminated => break,
+                    },
+                    Err(refusal) => Err(refusal),
+                };
+                match opened {
+                    Ok(next) => {
+                        other = Some((next, request));
+                        break;
+                    }
+                    // Said in the message: clients show it, not the details.
+                    Err(refusal) => {
+                        let _ = tx.send(jsonrpc::error_response(
+                            &id,
+                            jsonrpc::INTERNAL_ERROR,
+                            &refusal,
+                            Some(&json!({ "details": refusal })),
+                        ));
+                        continue;
+                    }
+                }
+            }
+            request
         };
         let handler = spawn_handler(
             request,
@@ -278,11 +349,12 @@ pub async fn run_acp_mode(options: AcpOptions) -> Result<i32> {
             _ = handler => {}
             () = &mut terminated => break,
         }
+        served |= state.lock().await.session.is_some();
     }
 
-    // Exit when the client disconnects or SIGTERM comes: stop a running
-    // login (it writes no credential), stop the resident work, release the
-    // subscription, fence the producer, and let the writer drain. The
+    // The client disconnected, SIGTERM came, or another conversation takes
+    // over: stop a running login (it writes no credential), stop the
+    // resident work, release the subscription, and fence the producer. The
     // teardown is bounded: a turn that does not settle must not cost the
     // kernel snapshot.
     providers.cancel_login();
@@ -293,9 +365,42 @@ pub async fn run_acp_mode(options: AcpOptions) -> Result<i32> {
     // The final namespace snapshot (TS session dispose): the next process
     // that resumes this session revives it.
     mode.engine.dispose_kernel().await;
-    drop(tx);
-    let _ = writer.await;
-    Ok(0)
+    drop(options.lease);
+    other
+}
+
+/// The conversation `request` opens when this process does not hold it: a
+/// saved one's file, or `None` for a new one once the one it holds was
+/// `served` (and closed); the refusal when there is no such file. While a
+/// session is open or being opened, the request's own handler refuses it.
+async fn other_conversation(
+    request: &Incoming,
+    served: bool,
+    state: &Arc<Mutex<ConnectionState>>,
+    mode: &AcpModeState,
+) -> Option<(Value, std::result::Result<Option<PathBuf>, String>)> {
+    let Incoming::Request { id, method, params } = request else {
+        return None;
+    };
+    if !matches!(method.as_str(), "session/new" | "session/load") {
+        return None;
+    }
+    {
+        let state = state.lock().await;
+        if state.session.is_some() || state.session_new_in_flight || state.session_close_in_flight {
+            return None;
+        }
+    }
+    if method == "session/new" {
+        return served.then(|| (id.clone(), Ok(None)));
+    }
+    let requested = session_id_params(params);
+    let session = mode.engine.session.shared_persistence();
+    let session = session.lock().await;
+    (requested != session.get_session_id()).then(|| {
+        let file = history::saved_file(session.get_session_dir(), &requested);
+        (id.clone(), file.map(Some))
+    })
 }
 
 /// How long the exit waits for the session to settle before the kernel
@@ -601,7 +706,7 @@ async fn handle_session_new(
         state.session_new_in_flight = true;
     }
 
-    let result = session_new(&id, params, &mode, tx.clone(), None).await;
+    let result = session_new(&id, params, &mode, tx.clone()).await;
     match result {
         // An admission failure has already queued its own error response;
         // only the in-flight flag is left to clear.
@@ -637,10 +742,10 @@ async fn handle_session_new(
     }
 }
 
-/// `session/load`: admit the session this process was started on
-/// (`--resume`) under its own id, replay its conversation, then answer
-/// like `session/new`. The replay goes before the answer (ACP), so the
-/// producer gate opens first.
+/// `session/load`: admit the session this process holds (the one it was
+/// started on, or the one `serve` opened for this request) under its id,
+/// replay its conversation, then answer like `session/new`. The replay goes
+/// before the answer (ACP), so the producer gate opens first.
 async fn handle_session_load(
     id: Value,
     params: Value,
@@ -677,7 +782,7 @@ async fn handle_session_load(
         state.lock().await.session_new_in_flight = false;
         return;
     }
-    let Ok((entry, result)) = session_new(&id, params, &mode, tx.clone(), Some(held)).await else {
+    let Ok((entry, result)) = session_new(&id, params, &mode, tx.clone()).await else {
         state.lock().await.session_new_in_flight = false;
         return;
     };
@@ -744,16 +849,16 @@ async fn handle_session_list(
     let _ = tx.send(jsonrpc::response(id, &json!({ "sessions": sessions })));
 }
 
-/// Admit one session, under `session_id` (a loaded one) or a new id. On
-/// failure the error response has already been queued; on success the
-/// admission response is returned UNSENT: the caller installs the entry,
-/// queues the response, then opens the producer gate, in that order.
+/// Admit the session this process holds, under the id it is saved under: a
+/// client loads it by that id later. On failure the error response has
+/// already been queued; on success the admission response is returned
+/// UNSENT: the caller installs the entry, queues the response, then opens
+/// the producer gate, in that order.
 async fn session_new(
     id: &Value,
     params: Value,
     mode: &AcpModeState,
     tx: producer::FrameSink,
-    session_id: Option<String>,
 ) -> std::result::Result<(SessionEntry, Value), ()> {
     let params = NewSessionParams::parse(&params);
     // MCP admission precedes everything else in the session identity: a
@@ -786,7 +891,17 @@ async fn session_new(
     // not block admission (TS `entry.models = []` on a discovery failure).
     let config = admit_session_config(mode).await;
 
-    let session_id = session_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let saved = {
+        let session = mode.engine.session.shared_persistence();
+        let session = session.lock().await;
+        meta::UnharnessedSavedMeta {
+            session_id: session.get_session_id().to_string(),
+            path: session
+                .get_session_file()
+                .map(|path| path.display().to_string()),
+        }
+    };
+    let session_id = saved.session_id.clone();
     let producer = UpdateProducer::new(session_id.clone(), tx.clone());
     // Autonomous state is session-scoped, like the TS session it backs.
     let autonomous = Arc::new(tokio::sync::Mutex::new(create_autonomous_runtime_state(
@@ -815,16 +930,6 @@ async fn session_new(
     let config_refresh =
         in_process_config::wire_config_refresh(&session, Arc::clone(&config), mode.clone()).await;
 
-    let saved = {
-        let session = mode.engine.session.shared_persistence();
-        let session = session.lock().await;
-        meta::UnharnessedSavedMeta {
-            session_id: session.get_session_id().to_string(),
-            path: session
-                .get_session_file()
-                .map(|path| path.display().to_string()),
-        }
-    };
     let result = json!({
         "sessionId": session_id,
         "configOptions": *config.published.lock().await,

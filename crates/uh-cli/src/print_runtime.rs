@@ -144,29 +144,74 @@ fn run_acp_mode(options: &RunOptions) -> Result<i32, String> {
 }
 
 async fn acp_mode_main(options: &RunOptions) -> Result<i32, String> {
-    let config = &options.config;
-    let engine = build_headless_engine_parts(options).await?;
-    let exit_code = uh_daemon::acp::run_acp_mode(uh_daemon::acp::AcpOptions {
-        engine: std::sync::Arc::new(engine.engine),
-        actual_cwd: config.cwd.clone(),
-        product_version: crate::config::version().to_string(),
-        model: Some(engine.model),
-        api_key: engine.api_key,
-        agent_dir: config.agent_dir.clone(),
-        provider_target: engine.provider_target,
-        provider_auth: std::sync::Arc::new(crate::provider_login::ProviderAuth::new(
-            config.cwd.clone(),
-            config.agent_dir.clone(),
-        )),
-        autonomous_config: options
-            .config
-            .autonomous
-            .as_ref()
-            .map(autonomous_runtime_config),
+    let launch = std::sync::Arc::new(options.clone());
+    let first = acp_options(launch, options.clone()).await?;
+    uh_daemon::acp::run_acp_mode(first)
+        .await
+        .map_err(|error| format!("{error:#}"))
+}
+
+/// What the ACP mode serves the conversation `options` select on: its
+/// engine, and the way to another conversation of the same `launch`.
+fn acp_options(
+    launch: std::sync::Arc<RunOptions>,
+    options: RunOptions,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<uh_daemon::acp::AcpOptions, String>>>>
+{
+    Box::pin(async move {
+        let config = &options.config;
+        let (engine, lease) = build_headless_engine_parts_with_lease(&options).await?;
+        Ok(uh_daemon::acp::AcpOptions {
+            engine: std::sync::Arc::new(engine.engine),
+            actual_cwd: config.cwd.clone(),
+            product_version: crate::config::version().to_string(),
+            model: Some(engine.model),
+            api_key: engine.api_key,
+            agent_dir: config.agent_dir.clone(),
+            provider_target: engine.provider_target,
+            provider_auth: std::sync::Arc::new(crate::provider_login::ProviderAuth::new(
+                config.cwd.clone(),
+                config.agent_dir.clone(),
+            )),
+            autonomous_config: config.autonomous.as_ref().map(autonomous_runtime_config),
+            lease,
+            open: Box::new(move |saved| {
+                let launch = std::sync::Arc::clone(&launch);
+                Box::pin(async move {
+                    let options = another_conversation(&launch, saved)?;
+                    acp_options(launch, options).await
+                })
+            }),
+        })
     })
-    .await
-    .map_err(|error| format!("{error:#}"))?;
-    Ok(exit_code)
+}
+
+/// The launch's options on another conversation: a new one, or the one
+/// saved in a file, in the folder it was started in.
+fn another_conversation(
+    launch: &RunOptions,
+    saved: Option<std::path::PathBuf>,
+) -> Result<RunOptions, String> {
+    let mut options = launch.clone();
+    options.session.continue_recent = false;
+    options.session.fork = None;
+    options.session.resume = None;
+    if let Some(file) = saved {
+        if options.session.no_session {
+            return Err(
+                "This process was started with --no-session: it opens no saved conversation."
+                    .to_string(),
+            );
+        }
+        if let Some(header) = uh_core::session::manager::read_session_header(&file)
+            .filter(|header| !header.cwd.is_empty())
+        {
+            options.config.cwd = std::path::PathBuf::from(&header.cwd);
+            options.session.cwd_from_flag = false;
+        }
+        options.session.resume = Some(file.display().to_string());
+    }
+    Ok(options)
 }
 
 fn run_print_mode(options: &RunOptions) -> Result<i32, String> {

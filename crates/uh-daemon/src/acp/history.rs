@@ -8,11 +8,12 @@
 //!   `path` its file, which `--resume` opens; `current` marks this process's
 //!   own. A session nothing was asked in has no file yet, so it is not
 //!   listed.
-//! - `session/load` (`mod.rs`) replays the session this process was started
-//!   on (`--resume`) as `session/update`s, one turn after the other: what
-//!   started it (`turnStart`, then the prompt's `user_message_chunk`s), what
-//!   the agent did (as it streamed live, without the reasoning's timing),
-//!   then how it ended (`turnEnd`).
+//! - `session/load` (`mod.rs`) opens the saved session (the one this process
+//!   was started on, with `--resume`, is open already) and replays it as
+//!   `session/update`s, one turn after the other: what started it
+//!   (`turnStart`, then the prompt's `user_message_chunk`s), what the agent
+//!   did (as it streamed live, without the reasoning's timing), then how it
+//!   ended (`turnEnd`).
 //! - `_unharnessed/sessions/delete` `{ sessionId }` removes a session's file
 //!   and its artifacts (the kernel's saved state). It answers `{}`, or is
 //!   refused with `-32602` and `data.details`: a session another process
@@ -535,7 +536,7 @@ async fn delete(
 }
 
 /// The file of the saved session `session_id`.
-fn saved_file(session_dir: &Path, session_id: &str) -> Result<PathBuf, String> {
+pub(super) fn saved_file(session_dir: &Path, session_id: &str) -> Result<PathBuf, String> {
     let well_formed = !session_id.is_empty()
         && session_id
             .chars()
