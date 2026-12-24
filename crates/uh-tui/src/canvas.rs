@@ -47,6 +47,8 @@ pub struct Canvas {
     pub width: u16,
     pub height: u16,
     cells: Vec<Cell>,
+    /// Where the caret is drawn, if it is.
+    pub caret: Option<(u16, u16)>,
 }
 
 impl Canvas {
@@ -57,6 +59,7 @@ impl Canvas {
             width,
             height,
             cells: vec![Cell::blank(BG); usize::from(width) * usize::from(height)],
+            caret: None,
         }
     }
 
@@ -118,6 +121,9 @@ impl Canvas {
                 self.clear(x + 1, y);
             }
             let Some(at) = self.at(x, y) else { break };
+            if glyph.ink.caret {
+                self.caret = Some((x, y));
+            }
             if let Some((tint, strength)) = glyph.ink.bg {
                 for cell in &mut self.cells[at..at + usize::from(cells)] {
                     cell.bg = cell.bg.mix(tint, strength * alpha);

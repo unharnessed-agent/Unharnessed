@@ -9,6 +9,7 @@ use crate::theme::{Rgb, ACCENT, DANGER, FAINT, INK, MUTED};
 
 /// How a glyph is drawn. Its colour lies over what is under it at `alpha`.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // a glyph's marks, each on or off on its own
 pub struct Ink {
     pub rgb: Rgb,
     pub alpha: f32,
@@ -17,6 +18,8 @@ pub struct Ink {
     pub underline: bool,
     /// A tint behind it, over the surface (inline code, a port's pill).
     pub bg: Option<(Rgb, f32)>,
+    /// The caret's cell: the terminal's own cursor goes there too.
+    pub caret: bool,
 }
 
 impl Ink {
@@ -29,6 +32,7 @@ impl Ink {
             italic: false,
             underline: false,
             bg: None,
+            caret: false,
         }
     }
 

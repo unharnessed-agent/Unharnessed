@@ -633,6 +633,12 @@ impl Desk {
             if self.shown.as_ref() != Some(&canvas) {
                 io::stdout().execute(BeginSynchronizedUpdate)?;
                 terminal.draw(|frame| canvas.render(frame.buffer_mut(), self.depth))?;
+                // The terminal's own cursor stays hidden, on the caret: an
+                // input method (Vietnamese, Chinese, Japanese...) shows what it
+                // composes where that cursor is.
+                if let Some(caret) = canvas.caret {
+                    terminal.set_cursor_position(caret)?;
+                }
                 io::stdout().execute(EndSynchronizedUpdate)?;
                 self.shown = Some(canvas);
             }

@@ -1203,7 +1203,10 @@ fn images_row(room: usize, ui: &Ui) -> (Vec<Glyph>, Vec<(usize, usize, Spot)>) {
 /// The caret's ink on a surface of colour `surface`: the cell turned over.
 #[must_use]
 pub fn caret(surface: Rgb) -> Ink {
-    Ink::of(surface, 1.0).on(INK, 0.82)
+    Ink {
+        caret: true,
+        ..Ink::of(surface, 1.0).on(INK, 0.82)
+    }
 }
 
 /// `row` with the caret at its cell `at`: the cell it stands before, in
