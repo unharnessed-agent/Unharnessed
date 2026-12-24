@@ -578,8 +578,8 @@ def scenario_history():
 
     third = Agent("history-third", [], home="history", session=False)
     answer = third.request("session/load", {"sessionId": session_id, "cwd": str(third.work), "mcpServers": []})
-    check("load: only the session the process resumed", error_details(answer).startswith("This process holds"),
-          answer)
+    check("load: not one another process holds",
+          answer.get("error", {}).get("message", "").startswith("This session is currently open in another"), answer)
     answer = third.request("_unharnessed/sessions/delete", {"sessionId": session_id})
     check("delete: not one another process holds",
           error_details(answer) == "This conversation is open in another window.", answer)
