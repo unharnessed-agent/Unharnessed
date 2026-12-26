@@ -2,10 +2,9 @@
 //! and `/logout` (TS `ProviderAuthFlows`): the provider catalog rows with
 //! their auth status, the API-key store, the MCP device flow, the Prime
 //! Inference terminal login (`prime_inference_login`), and the four
-//! subscription logins — the Codex Subscription login
-//! (`codex_subscription_login`) and the Anthropic, GitHub Copilot, and
-//! xAI logins (`subscription_login`: the PKCE
-//! callback flow, the device flows, the token exchanges, and the
+//! subscription logins — `ChatGPT`, Anthropic, GitHub Copilot, and
+//! xAI (`subscription_login`: the PKCE
+//! callback flows, the device flows, the token exchanges, and the
 //! credential writes). The Prime
 //! browser logins (the RSA `auth_challenge` flow) are not ported yet.
 
@@ -26,7 +25,7 @@ use uh_core::models::ModelRegistry;
 const SUBSCRIPTION_PROVIDERS: [(&str, &str); 4] = [
     ("anthropic", "Anthropic (Claude Pro/Max)"),
     ("github-copilot", "GitHub Copilot"),
-    ("openai-codex", "ChatGPT Plus/Pro (Codex Subscription)"),
+    ("openai-codex", "ChatGPT Plus/Pro"),
     ("xai", "xAI (Grok)"),
 ];
 
@@ -605,11 +604,9 @@ fn login_blocking_on_panel(
                 },
             );
     }
-    // The Codex Subscription login (TS `loginProvider`'s dispatch to
-    // the AI library's `openaiCodexOAuthProvider.login`): the browser
-    // authorization URL block, the manual paste racing the localhost
-    // callback, the token exchange, and the credential write, all
-    // through the inline auth panel (TS the login dialog).
+    // The sign-in with ChatGPT: the browser authorization URL, the manual
+    // paste racing the localhost callback, the token exchange, and the
+    // credential write, all through the inline auth panel.
     if provider_row.id == uh_core::auth::OPENAI_CODEX_PROVIDER_ID {
         return tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -622,14 +619,15 @@ fn login_blocking_on_panel(
                     ))
                 },
                 |runtime| {
-                    runtime.block_on(
-                        crate::codex_subscription_login::run_codex_subscription_login(
-                            &agent_dir,
-                            &provider_row.name,
-                            &uh_ai::oauth::ReqwestCodexHttp::new(),
-                            &crate::codex_subscription_login::PanelCodexLoginUi::new(panel),
+                    runtime.block_on(crate::subscription_login::run_chatgpt_login(
+                        &agent_dir,
+                        &provider_row.name,
+                        &uh_ai::oauth::ReqwestProviderHttp::new(),
+                        &crate::subscription_login::PanelSubscriptionLoginUi::new(
+                            panel,
+                            &provider_row.id,
                         ),
-                    )
+                    ))
                 },
             );
     }

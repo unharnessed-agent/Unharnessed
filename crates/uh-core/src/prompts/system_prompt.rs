@@ -74,6 +74,8 @@ pub struct BuildSystemPromptOptions<'a> {
     pub model_instructions: &'a [ModelInstructions],
     /// Whether the resolved model accepts image input, when known.
     pub vision_capable: Option<bool>,
+    /// Whether the resolved model accepts audio input.
+    pub hears: bool,
     /// The shells the kernel's `bash()` is given, for the OS and shell
     /// lines; `None` leaves both out.
     pub shells: Option<KernelShells>,
@@ -297,11 +299,7 @@ fn environment_section(options: &BuildSystemPromptOptions, has_ipython: bool) ->
         None => {}
     }
     // Only the model that hears is told of `attach_audio`.
-    let hears = options
-        .model
-        .and_then(|model| model.split_once('/'))
-        .is_some_and(|(provider, id)| uh_types::ai::takes_audio_input(provider, id));
-    if has_ipython && hears {
+    if has_ipython && options.hears {
         lines.push(
             "Audio input: this model can hear; `await attach_audio(*paths)` loads WAV, MP3, M4A and OGG recordings into context."
                 .to_string(),

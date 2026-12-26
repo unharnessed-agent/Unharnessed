@@ -78,7 +78,7 @@ pub enum AuthCredential {
         /// The `ChatGPT` account the Codex Subscription token carries
         /// (TS stores the codex login's `accountId` next to the
         /// credentials; the request path re-extracts it from the token,
-        /// like TS).
+        /// like TS). With a `clientId`, the ID token's `sub`.
         #[serde(rename = "accountId", default, skip_serializing_if = "Option::is_none")]
         account_id: Option<String>,
         /// The GitHub Enterprise domain the Copilot login ran against (TS
@@ -103,7 +103,9 @@ pub enum AuthCredential {
             skip_serializing_if = "Option::is_none"
         )]
         token_endpoint: Option<String>,
-        /// The OAuth client the login registered/pre-configured.
+        /// The OAuth client the login registered/pre-configured. On
+        /// `openai-codex`, it tells a sign-in with `ChatGPT` from one made
+        /// the way Codex does.
         #[serde(rename = "clientId", default, skip_serializing_if = "Option::is_none")]
         client_id: Option<String>,
         /// RFC 9728 resource indicator; its presence marks a

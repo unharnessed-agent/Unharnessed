@@ -302,11 +302,14 @@ pub fn audio_estimate_chars(duration_ms: u64) -> u64 {
 }
 
 /// Whether a model hears audio input: `GPT-6.3 Astra` alone, on the API and
-/// on the `ChatGPT` subscription. Decided here, not in the model catalog:
-/// the released clients drop a catalog entry with an input they don't know.
+/// on Codex's backend; the `ChatGPT` plan refuses recordings on the API.
+/// Decided here, not in the model catalog: the released clients drop a
+/// catalog entry with an input they don't know.
 #[must_use]
-pub fn takes_audio_input(provider: &str, model_id: &str) -> bool {
-    matches!(provider, "openai" | "openai-codex") && model_id == "gpt-6.3-astra"
+pub fn takes_audio_input(provider: &str, api: &str, model_id: &str) -> bool {
+    let hears =
+        provider == "openai" || (provider == "openai-codex" && api == "openai-codex-responses");
+    hears && model_id == "gpt-6.3-astra"
 }
 
 /// Tool call content block (`type: "toolCall"`).

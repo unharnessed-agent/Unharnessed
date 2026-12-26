@@ -11,9 +11,14 @@ use sha2::{Digest, Sha256};
 /// A PKCE pair: the verifier is the token-exchange secret, the
 /// challenge travels in the authorization URL.
 pub fn generate_pkce() -> (String, String) {
-    let verifier = base64url(&random_bytes(32));
+    let verifier = random_token();
     let challenge = base64url(Sha256::digest(verifier.as_bytes()).as_slice());
     (verifier, challenge)
+}
+
+/// 32 random bytes, URL-safe: a verifier, a `state`, a `nonce`.
+pub fn random_token() -> String {
+    base64url(&random_bytes(32))
 }
 
 fn random_bytes(len: usize) -> Vec<u8> {

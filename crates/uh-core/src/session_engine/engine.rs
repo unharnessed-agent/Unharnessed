@@ -251,6 +251,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         .stream_fn
         .ok_or_else(|| anyhow::anyhow!("a provider stream_fn is required"))?;
     // `model.info` facts, captured before the model moves into the loop.
+    let hears = uh_types::ai::takes_audio_input(&model.provider, &model.api, &model.id);
     let model_info = match config.model_info.clone() {
         Some(full) => super::turn_boundary::ModelInfo {
             id: full.id,
@@ -281,6 +282,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     // The turn-boundary surface: `model.info`.
     let turn_boundary = Arc::new(super::turn_boundary::TurnBoundaryRequests::new());
     turn_boundary.register_model_info_handler(&mut handlers, model_info.clone());
+    turn_boundary.set_hears(hears);
     // The detached `bash()` completions (`bash.completed`/`bash.consumed`)
     // queue the wakes the idle host delivers.
     let wakes = Arc::new(super::wakes::SessionWakes::default());
@@ -414,13 +416,14 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         let skills = resources.skills.clone();
         let active_tool_names = active_tool_names.clone();
         let shells = crate::platform::KernelShells::resolve();
-        Arc::new(move |model: &str, vision_capable: bool| {
+        Arc::new(move |model: &str, vision_capable: bool, hears: bool| {
             crate::prompts::system_prompt::build_system_prompt(
                 &crate::prompts::system_prompt::BuildSystemPromptOptions {
                     custom_prompt: custom_prompt.clone(),
                     model: Some(model),
                     model_instructions: &model_instructions,
                     vision_capable: Some(vision_capable),
+                    hears,
                     shells: Some(shells.clone()),
                     cwd: cwd.clone(),
                     messages_path: messages_path.clone(),
@@ -442,6 +445,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     let system_prompt = prompt_for(
         &format!("{}/{}", model_info.provider, model_info.id),
         model_info.input.contains(&uh_types::ai::ModelInput::Image),
+        hears,
     );
 
     // sdk.ts `createAgentSession` parity: a session manager that already
@@ -728,6 +732,12 @@ impl SessionEngine {
     /// model the session now runs (the TS runtime reads it live, not at
     /// assembly time).
     pub fn update_model_facts(&self, model: &uh_types::ai::Model) {
+        self.turn_boundary
+            .set_hears(uh_types::ai::takes_audio_input(
+                &model.provider,
+                &model.api,
+                &model.id,
+            ));
         super::turn_boundary::TurnBoundaryRequests::rebind_model_facts(
             &self.turn_boundary,
             super::turn_boundary::ModelInfo {

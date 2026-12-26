@@ -1,6 +1,7 @@
 //! The composition root's subscription logins (TS `auth-flows.ts`'s
 //! `showLoginDialog` over the AI library's `anthropic`,
-//! `githubCopilot`, and `xai` providers): the browser URL block, the
+//! `githubCopilot`, and `xai` providers) and the sign-in with
+//! `ChatGPT`: the browser URL block, the
 //! prompts, the progress lines, and the credential write under each
 //! provider's id. Every surface renders through the inline auth panel
 //! (TS the login dialog in the TUI); nothing touches the plain
@@ -21,11 +22,13 @@ use std::pin::Pin;
 use crate::auth_panel::{AuthPanelHandle, PastePromptTone, PasteStyle};
 use crate::provider_auth::ProviderAuthOutcome;
 use uh_ai::oauth::{
-    login_anthropic, login_github_copilot, login_xai, OAuthLoginUi, OAuthPrompt, ProviderHttp,
-    ANTHROPIC_LOGIN_CANCELLED, COPILOT_LOGIN_CANCELLED, XAI_LOGIN_CANCELLED,
+    login_anthropic, login_chatgpt, login_github_copilot, login_xai, ChatgptAccount, OAuthLoginUi,
+    OAuthPrompt, ProviderHttp, ANTHROPIC_LOGIN_CANCELLED, CHATGPT_LOGIN_CANCELLED,
+    COPILOT_LOGIN_CANCELLED, XAI_LOGIN_CANCELLED,
 };
 use uh_core::auth::{
-    AuthCredential, AuthStorage, ANTHROPIC_PROVIDER_ID, GITHUB_COPILOT_PROVIDER_ID, XAI_PROVIDER_ID,
+    chatgpt_host_id, AuthCredential, AuthStorage, ANTHROPIC_PROVIDER_ID,
+    GITHUB_COPILOT_PROVIDER_ID, OPENAI_CODEX_PROVIDER_ID, XAI_PROVIDER_ID,
 };
 
 /// TS the login dialog's manual-input prompt (the callback-server
@@ -259,6 +262,61 @@ pub(crate) async fn run_xai_login(
         return ProviderAuthOutcome::Error(format!(
             "Failed to login to {provider_name}: could not save the login: {error}"
         ));
+    }
+    login_status(agent_dir, provider_name)
+}
+
+/// Sign in with `ChatGPT` and store the credential. It keeps the client id
+/// issued for the account: signing in again reuses it, until a logout.
+pub(crate) async fn run_chatgpt_login(
+    agent_dir: &Path,
+    provider_name: &str,
+    http: &dyn ProviderHttp,
+    ui: &dyn OAuthLoginUi,
+) -> ProviderAuthOutcome {
+    let failed = |reason: String| {
+        ProviderAuthOutcome::Error(format!("Failed to login to {provider_name}: {reason}"))
+    };
+    let mut auth = AuthStorage::create(agent_dir);
+    let known = match auth.get_all().credential(OPENAI_CODEX_PROVIDER_ID) {
+        Some(AuthCredential::Oauth {
+            client_id: Some(client_id),
+            account_id: Some(subject),
+            ..
+        }) => Some(ChatgptAccount { client_id, subject }),
+        _ => None,
+    };
+    let host_id = match chatgpt_host_id(agent_dir) {
+        Ok(host_id) => host_id,
+        Err(error) => return failed(format!("could not save this install's id: {error}")),
+    };
+    let (account, tokens) = match login_chatgpt(http, ui, &host_id, known.as_ref()).await {
+        Ok(login) => login,
+        Err(message) if message == CHATGPT_LOGIN_CANCELLED => {
+            return ProviderAuthOutcome::Cancelled;
+        }
+        Err(message) => return failed(message),
+    };
+    if ui.is_cancelled() {
+        return ProviderAuthOutcome::Cancelled;
+    }
+    auth.set(
+        OPENAI_CODEX_PROVIDER_ID,
+        AuthCredential::Oauth {
+            access: tokens.access,
+            refresh: Some(tokens.refresh),
+            expires: tokens.expires,
+            account_id: Some(account.subject),
+            enterprise_url: None,
+            endpoint: None,
+            token_endpoint: None,
+            client_id: Some(account.client_id),
+            resource: None,
+            issuer: None,
+        },
+    );
+    if let Some(error) = auth.drain_errors().pop() {
+        return failed(format!("could not save the login: {error}"));
     }
     login_status(agent_dir, provider_name)
 }

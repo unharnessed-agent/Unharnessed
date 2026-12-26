@@ -1,12 +1,11 @@
-//! The Codex login's localhost callback server (TS
+//! The `ChatGPT` login's localhost callback server (TS
 //! `openai-codex.ts`'s `startLocalOAuthServer` + `oauth-page.ts`): one
-//! listener on the app registration's redirect port serving the
-//! callback route with the product's success/error pages. Only a
-//! matching redirect settles the login — a state mismatch, a missing
-//! code, or an unknown route answers its error page and keeps waiting
-//! (TS calls `settleWait` on success only). A bind failure is not an
-//! error: TS resolves a server whose wait settles empty, so the login
-//! continues on the manual paste.
+//! listener on a loopback port serving the callback route with the
+//! product's success/error pages. Only a redirect of this login settles
+//! it, with its code or with the provider's refusal — a state mismatch,
+//! a missing code, or an unknown route answers its error page and keeps
+//! waiting. A bind failure is not an error: TS resolves a server whose
+//! wait settles empty, so the login continues on the manual paste.
 
 use std::sync::Arc;
 
@@ -16,28 +15,28 @@ use tokio::net::TcpListener;
 /// `UNHARNESSED_OAUTH_CALLBACK_HOST` (TS `CALLBACK_HOST`, default `127.0.0.1`).
 pub(crate) const CALLBACK_HOST_ENV: &str = "UNHARNESSED_OAUTH_CALLBACK_HOST";
 
-/// The app registration's redirect: `http://localhost:1455/auth/callback`
-/// (TS `REDIRECT_URI`; the port is the registration's, not a scan range).
+/// The redirect's usual port; any other works when it is taken.
 const CALLBACK_PORT: u16 = 1455;
 const CALLBACK_PATH: &str = "/auth/callback";
 
 /// The authorization code the browser redirect carries.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallbackCode {
     pub code: String,
 }
 
-/// Settled once per login; the first settle wins.
+/// Settled once per login with the redirect's query; the first settle wins.
 // Two states: outer None = unsettled, inner None = settled-empty (cancelled).
 #[allow(clippy::option_option)]
 #[derive(Default)]
 struct CallbackShared {
-    result: tokio::sync::Mutex<Option<Option<CallbackCode>>>,
+    result: tokio::sync::Mutex<Option<Option<String>>>,
     notify: tokio::sync::Notify,
 }
 
 impl CallbackShared {
-    async fn settle(&self, result: Option<CallbackCode>) {
+    async fn settle(&self, result: Option<String>) {
         let mut slot = self.result.lock().await;
         if slot.is_none() {
             *slot = Some(result);
@@ -72,14 +71,25 @@ impl Drop for CodexCallbackServer {
 }
 
 impl CodexCallbackServer {
-    /// Bind the registered redirect port on the callback host (TS
-    /// `server.listen(1455, CALLBACK_HOST)`); a bind failure leaves the
-    /// dead server (TS's error branch resolves the same shape).
+    /// Bind the usual redirect port on the callback host, else a free one;
+    /// a bind failure leaves the dead server (TS's error branch resolves
+    /// the same shape).
     pub async fn start(state: &str) -> Self {
         let host = std::env::var(CALLBACK_HOST_ENV).unwrap_or_else(|_| "127.0.0.1".to_string());
-        Self::bind(&host, CALLBACK_PORT, state)
-            .await
-            .unwrap_or_else(|_| CodexCallbackServer::dead())
+        for port in [CALLBACK_PORT, 0] {
+            if let Ok(server) = Self::bind(&host, port, state).await {
+                return server;
+            }
+        }
+        CodexCallbackServer::dead()
+    }
+
+    /// Where the browser is sent back. Always `127.0.0.1`: `OpenAI` refuses
+    /// `localhost`.
+    #[must_use]
+    pub fn redirect_uri(&self) -> String {
+        let port = self.port.unwrap_or(CALLBACK_PORT);
+        format!("http://127.0.0.1:{port}{CALLBACK_PATH}")
     }
 
     /// Bind one exact host and port; the caller owns the failure (tests
@@ -132,9 +142,16 @@ impl CodexCallbackServer {
         self.port
     }
 
-    /// Wait for the browser redirect to settle: the code, or `None`
-    /// when the wait was cancelled.
+    /// [`Self::wait_for_redirect`]'s code.
+    #[cfg(test)]
     pub async fn wait_for_code(&self) -> Option<CallbackCode> {
+        let query = self.wait_for_redirect().await?;
+        query_param(&query, "code").map(|code| CallbackCode { code })
+    }
+
+    /// Wait for the browser redirect to settle: its query, or `None` when
+    /// the wait was cancelled.
+    pub async fn wait_for_redirect(&self) -> Option<String> {
         let shared = self.shared.as_ref()?;
         loop {
             if let Some(result) = shared.result.lock().await.take() {
@@ -193,9 +210,19 @@ async fn serve_callback(mut stream: tokio::net::TcpStream, shared: &CallbackShar
         .await;
         return;
     }
+    if query_param(query, "error").is_some() {
+        shared.settle(Some(query.to_string())).await;
+        let _ = write_response(
+            &mut stream,
+            "400 Bad Request",
+            error_page("OpenAI authentication did not complete. You can close this window."),
+        )
+        .await;
+        return;
+    }
     match code {
         Some(code) if !code.is_empty() => {
-            shared.settle(Some(CallbackCode { code })).await;
+            shared.settle(Some(query.to_string())).await;
             let _ = write_response(
                 &mut stream,
                 "200 OK",

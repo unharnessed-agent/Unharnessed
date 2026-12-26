@@ -106,6 +106,10 @@ fn assemble_breakdown(
             messages_path: None,
             model,
             model_instructions: &model_instructions,
+            // A dump reads no sign-in, which decides it for ChatGPT's plan.
+            hears: model
+                .and_then(|model| model.split_once('/'))
+                .is_some_and(|(provider, id)| uh_types::ai::takes_audio_input(provider, "", id)),
             custom_prompt: resources.system_prompt.clone(),
             context_files: resources
                 .agents_files

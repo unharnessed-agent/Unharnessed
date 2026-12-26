@@ -13,11 +13,13 @@
 //! integration uses. Refreshes are rare: token expiry, once per hour at
 //! worst.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use uh_ai::oauth::{
-    refresh_anthropic_token, refresh_github_copilot_token, refresh_openai_codex_token,
-    refresh_xai_token, CodexHttp, ProviderHttp, ReqwestCodexHttp, ReqwestProviderHttp,
+    refresh_anthropic_token, refresh_chatgpt_tokens, refresh_github_copilot_token,
+    refresh_openai_codex_token, refresh_xai_token, CodexHttp, ProviderHttp, ReqwestCodexHttp,
+    ReqwestProviderHttp,
 };
 
 use crate::auth::types::{AuthCredential, AuthStorageData};
@@ -31,6 +33,26 @@ pub const ANTHROPIC_PROVIDER_ID: &str = "anthropic";
 pub const GITHUB_COPILOT_PROVIDER_ID: &str = "github-copilot";
 /// The xAI (Grok) subscription provider id.
 pub const XAI_PROVIDER_ID: &str = "xai";
+
+/// The id `OpenAI` knows this install by (`ext_agent_host_id`): random, made
+/// once, the same for every account that signs in here. It is no secret.
+///
+/// # Errors
+///
+/// Returns an error when the id cannot be saved.
+pub fn chatgpt_host_id(agent_dir: &Path) -> anyhow::Result<String> {
+    let path = agent_dir.join("chatgpt-host-id");
+    if let Ok(saved) = std::fs::read_to_string(&path) {
+        let saved = saved.trim();
+        if saved.starts_with("urn:uuid:") {
+            return Ok(saved.to_string());
+        }
+    }
+    let id = uuid::Uuid::new_v4().urn().to_string();
+    crate::platform::perms::create_dir_all_private(agent_dir)?;
+    crate::settings::storage::atomic_write(&path, &id)?;
+    Ok(id)
+}
 
 /// The AI library's oauth registry as the auth storage's default
 /// integration.
@@ -83,6 +105,8 @@ impl ProviderOAuth {
         let AuthCredential::Oauth {
             refresh: Some(refresh_token),
             enterprise_url,
+            client_id,
+            account_id,
             ..
         } = credential
         else {
@@ -92,6 +116,8 @@ impl ProviderOAuth {
         let provider_http = Arc::clone(&self.provider_http);
         let refresh_token = refresh_token.clone();
         let enterprise_url = enterprise_url.clone();
+        let client_id = client_id.clone();
+        let account_id = account_id.clone();
         let provider_id = provider_id.to_string();
         std::thread::Builder::new()
             .name("provider-oauth-refresh".to_string())
@@ -101,6 +127,31 @@ impl ProviderOAuth {
                     .build()
                     .ok()?;
                 let refreshed: Option<AuthCredential> = match provider_id.as_str() {
+                    // Signed in with ChatGPT: the client id is the one
+                    // issued for the account.
+                    OPENAI_CODEX_PROVIDER_ID if client_id.is_some() => {
+                        let tokens = runtime
+                            .block_on(refresh_chatgpt_tokens(
+                                provider_http.as_ref(),
+                                client_id.as_deref()?,
+                                &refresh_token,
+                            ))
+                            .map_err(|error| tracing::warn!("{error}"))
+                            .ok()?;
+                        Some(AuthCredential::Oauth {
+                            access: tokens.access,
+                            refresh: Some(tokens.refresh),
+                            expires: tokens.expires,
+                            account_id,
+                            enterprise_url: None,
+                            endpoint: None,
+                            token_endpoint: None,
+                            client_id,
+                            resource: None,
+                            issuer: None,
+                        })
+                    }
+                    // Signed in the way Codex does, by an earlier version.
                     OPENAI_CODEX_PROVIDER_ID => {
                         let credentials = runtime
                             .block_on(refresh_openai_codex_token(http.as_ref(), &refresh_token))
@@ -414,6 +465,51 @@ mod tests {
         assert_eq!(refresh.as_deref(), Some("r-new"));
         assert!(expires > 1, "the fresh expiry landed");
         assert_eq!(account_id.as_deref(), Some("acct-2"));
+    }
+
+    /// A refresh that lost the client id would send the next request to
+    /// Codex's backend, with a token it refuses.
+    #[test]
+    fn a_refreshed_chatgpt_sign_in_keeps_its_client_id_and_account() {
+        let answer = serde_json::json!({
+            "access_token": "plan-access", "refresh_token": "r-new", "expires_in": 3600,
+        });
+        let integration = ProviderOAuth::with_transports(
+            std::sync::Arc::new(ScriptedHttp(HashMap::new())),
+            std::sync::Arc::new(ScriptedProviderHttp(HashMap::from([(
+                "https://auth.openai.com/api/accounts/oauth/token".to_string(),
+                ProviderHttpResponse {
+                    status: 200,
+                    body: answer.to_string(),
+                },
+            )]))),
+        );
+        let mut credential = expired_codex_credential();
+        if let AuthCredential::Oauth { client_id, .. } = &mut credential {
+            *client_id = Some("oaiapp_issued".to_string());
+        }
+        let mut data = crate::auth::types::AuthStorageData::default();
+        data.insert(OPENAI_CODEX_PROVIDER_ID, &credential);
+        let mut auth = crate::auth::AuthStorage::in_memory_without_env(
+            &data,
+            std::sync::Arc::new(integration),
+        );
+        assert_eq!(
+            auth.get_api_key(OPENAI_CODEX_PROVIDER_ID).as_deref(),
+            Some("plan-access")
+        );
+        let Some(AuthCredential::Oauth {
+            refresh,
+            client_id,
+            account_id,
+            ..
+        }) = auth.get_all().credential(OPENAI_CODEX_PROVIDER_ID)
+        else {
+            panic!("the stored credential is OAuth");
+        };
+        assert_eq!(refresh.as_deref(), Some("r-new"));
+        assert_eq!(client_id.as_deref(), Some("oaiapp_issued"));
+        assert_eq!(account_id.as_deref(), Some("acct-1"));
     }
 
     #[test]

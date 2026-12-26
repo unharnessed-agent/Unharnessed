@@ -67,8 +67,8 @@ pub enum StreamingBehavior {
 }
 
 /// Builds the session's system prompt for a model: its `provider/id`
-/// selector, and whether it reads images.
-pub type SystemPromptFor = Arc<dyn Fn(&str, bool) -> String + Send + Sync>;
+/// selector, whether it reads images, and whether it hears.
+pub type SystemPromptFor = Arc<dyn Fn(&str, bool, bool) -> String + Send + Sync>;
 
 /// What `prompt` did with the input.
 #[derive(Debug, PartialEq)]
@@ -329,22 +329,20 @@ impl AgentSession {
             .await
             .append_model_change(provider, model_id)?;
         self.set_live_model(Some(model.clone()));
-        self.prompt_follows_model(model, provider, model_id).await;
+        self.prompt_follows_model(model).await;
         Ok(())
     }
 
     /// After a model switch, the next turn's system prompt is the new
     /// model's: its own instructions (settings `modelInstructions`) and
     /// image-input line. The switch drops the prompt cache anyway.
-    async fn prompt_follows_model(
-        &self,
-        model: &uh_types::ai::Model,
-        provider: &str,
-        model_id: &str,
-    ) {
+    async fn prompt_follows_model(&self, model: &uh_types::ai::Model) {
         if let Some(prompt_for) = &self.system_prompt_for {
-            let vision_capable = model.input.contains(&uh_types::ai::ModelInput::Image);
-            let prompt = prompt_for(&format!("{provider}/{model_id}"), vision_capable);
+            let prompt = prompt_for(
+                &format!("{}/{}", model.provider, model.id),
+                model.input.contains(&uh_types::ai::ModelInput::Image),
+                uh_types::ai::takes_audio_input(&model.provider, &model.api, &model.id),
+            );
             self.agent.set_system_prompt(prompt).await;
         }
     }
@@ -379,7 +377,7 @@ impl AgentSession {
             .await
             .append_model_change(provider, model_id)?;
         self.set_live_model(Some(model.clone()));
-        self.prompt_follows_model(model, provider, model_id).await;
+        self.prompt_follows_model(model).await;
         Ok(())
     }
 

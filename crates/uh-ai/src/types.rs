@@ -182,7 +182,7 @@ impl ModelExt for Model {
     }
 
     fn supports_audio_input(&self) -> bool {
-        uh_types::ai::takes_audio_input(&self.provider, &self.id)
+        uh_types::ai::takes_audio_input(&self.provider, &self.api, &self.id)
     }
 }
 

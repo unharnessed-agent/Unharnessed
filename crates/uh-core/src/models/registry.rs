@@ -124,6 +124,26 @@ fn xai_subscription_model(model: &Model) -> Model {
     adapted
 }
 
+/// A model of the `ChatGPT` plan for someone signed in with `ChatGPT`: the
+/// plan answers on the public Responses API, not on Codex's backend. A
+/// `baseUrl` set in models.json stays.
+fn chatgpt_plan_model(model: &mut Model) {
+    if model.api != "openai-codex-responses" {
+        return;
+    }
+    model.api = "openai-responses".to_string();
+    if model.base_url == "https://chatgpt.com/backend-api" {
+        model.base_url = uh_ai::oauth::CHATGPT_PLAN_BASE_URL.to_string();
+    }
+    model.compat = Some(ModelCompat::from_kind(CompatKind::OpenAiResponses(
+        OpenAiResponsesCompat {
+            send_session_id_header: None,
+            // The plan refuses `prompt_cache_retention`.
+            supports_long_cache_retention: Some(false),
+        },
+    )));
+}
+
 /// The TS flow's thinking maps (`getXaiSubscriptionModel`'s switch): an
 /// explicit map for the grok models the TS flow names, and the
 /// all-levels-null default for every other xAI model (the reasoning
@@ -486,6 +506,22 @@ impl ModelRegistry {
             for model in &mut self.models {
                 if model.provider == crate::auth::XAI_PROVIDER_ID {
                     *model = xai_subscription_model(model);
+                }
+            }
+        }
+        let chatgpt_plan = matches!(
+            self.auth
+                .get_all()
+                .credential(crate::auth::OPENAI_CODEX_PROVIDER_ID),
+            Some(AuthCredential::Oauth {
+                client_id: Some(_),
+                ..
+            })
+        );
+        if chatgpt_plan {
+            for model in &mut self.models {
+                if model.provider == crate::auth::OPENAI_CODEX_PROVIDER_ID {
+                    chatgpt_plan_model(model);
                 }
             }
         }

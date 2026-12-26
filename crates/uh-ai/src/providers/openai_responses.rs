@@ -214,11 +214,15 @@ fn build_params(model: &Model, context: &Context, options: &OpenAIResponsesOptio
     }
     params.insert("store".into(), json!(false));
 
-    if let Some(max_tokens) = options.base.max_tokens {
-        params.insert("max_output_tokens".into(), json!(max_tokens));
-    }
-    if let Some(temperature) = options.base.temperature {
-        params.insert("temperature".into(), json!(temperature));
+    // The ChatGPT plan refuses these two fields:
+    // https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations
+    if model.provider != "openai-codex" {
+        if let Some(max_tokens) = options.base.max_tokens {
+            params.insert("max_output_tokens".into(), json!(max_tokens));
+        }
+        if let Some(temperature) = options.base.temperature {
+            params.insert("temperature".into(), json!(temperature));
+        }
     }
     // GitHub Copilot rejects the service_tier FIELD itself (400) for every value.
     if options.service_tier.is_some() && model.provider != "github-copilot" {

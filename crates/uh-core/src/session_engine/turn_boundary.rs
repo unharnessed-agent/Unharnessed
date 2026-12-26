@@ -2,6 +2,7 @@
 //! reaches through `rlm.host_request`. Port of the `model.info` handler of
 //! core/agent-session.ts.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde_json::json;
@@ -35,6 +36,8 @@ pub struct TurnBoundaryRequests {
     /// model switch (the registered handler reads through `bound()` on
     /// every request, so it follows the model the session now runs).
     runtime: std::sync::RwLock<Option<Arc<TurnBoundaryRuntime>>>,
+    /// Whether the model the session runs accepts audio input.
+    hears: AtomicBool,
 }
 
 impl TurnBoundaryRequests {
@@ -75,6 +78,11 @@ impl TurnBoundaryRequests {
         }
     }
 
+    /// Record whether the model the session runs accepts audio input.
+    pub fn set_hears(&self, hears: bool) {
+        self.hears.store(hears, Ordering::Relaxed);
+    }
+
     /// Register `model.info` (always present, like the TS `_hostHandlers`
     /// default map).
     pub fn register_model_info_handler(
@@ -98,8 +106,11 @@ impl TurnBoundaryRequests {
                     // is live; the registration-time facts cover pre-bind
                     // probes AND a dropped session (model.info always
                     // answers, like the TS default map).
+                    let requests = requests.upgrade();
+                    let hears = requests
+                        .as_ref()
+                        .is_some_and(|requests| requests.hears.load(Ordering::Relaxed));
                     let model_info = requests
-                        .upgrade()
                         .and_then(|requests| {
                             requests.bound().map(|runtime| runtime.model_info.clone())
                         })
@@ -112,7 +123,7 @@ impl TurnBoundaryRequests {
                             uh_types::ai::ModelInput::Image => "image",
                         })
                         .collect();
-                    if uh_types::ai::takes_audio_input(&model_info.provider, &model_info.id) {
+                    if hears {
                         input.push("audio");
                     }
                     Ok(json!({
