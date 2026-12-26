@@ -2167,8 +2167,10 @@ fn farewell(going: impl Iterator<Item = JoinHandle<()>>) {
 
 /// `text` to the user's clipboard, through the terminal (OSC 52): it
 /// reaches the machine the terminal is on, whichever one the agent runs
-/// on. A terminal that does not take it leaves the clipboard as it was.
+/// on. Some terminals do not take it: on the user's own machine, the
+/// system's tool is given the text too.
 fn copy(text: &str) {
+    clipboard::write(text);
     let coded = message::base64(text.as_bytes());
     let mut out = io::stdout();
     let _ = write!(out, "\x1b]52;c;{coded}\x07").and_then(|()| out.flush());

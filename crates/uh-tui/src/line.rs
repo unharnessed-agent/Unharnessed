@@ -1,5 +1,8 @@
 //! A row of a view before it is on the screen: its glyphs, where they
-//! start, the surface behind them, and the fold a click on it opens.
+//! start, the surface behind them, the fold a click on it opens, and the
+//! page the terminal opens from it.
+
+use std::sync::Arc;
 
 use crate::canvas::Canvas;
 use crate::fold::Fold;
@@ -25,6 +28,8 @@ pub struct Line {
     pub alpha: f32,
     /// The fold this row heads.
     pub fold: Option<Fold>,
+    /// The page the terminal opens from the row's text.
+    pub link: Option<Arc<str>>,
 }
 
 impl Line {
@@ -46,6 +51,7 @@ impl Line {
             fill: None,
             alpha: 1.0,
             fold: None,
+            link: None,
         }
     }
 
@@ -78,6 +84,17 @@ impl Line {
         self
     }
 
+    /// The row's text is a link to `url`, for the terminal to open: whole,
+    /// even when the row shows a part of it. An address with anything but
+    /// visible ASCII in it is left as text.
+    #[must_use]
+    pub fn linked(mut self, url: &Arc<str>) -> Line {
+        if url.bytes().all(|byte| byte.is_ascii_graphic()) {
+            self.link = Some(url.clone());
+        }
+        self
+    }
+
     /// The row moved `by` cells to the right.
     #[must_use]
     pub fn shifted(mut self, by: usize) -> Line {
@@ -106,6 +123,12 @@ impl Canvas {
             let to = x.saturating_add(fill.to).min(end);
             self.fill(y, from, to, fill.rgb, line.alpha);
         }
-        self.put(x.saturating_add(line.x), y, end, &line.glyphs, line.alpha);
+        let from = x.saturating_add(line.x);
+        self.put(from, y, end, &line.glyphs, line.alpha);
+        if let Some(url) = &line.link {
+            let long = line.glyphs.iter().map(|glyph| usize::from(glyph.width));
+            let to = from.saturating_add(cells(long.sum())).min(end);
+            self.link(y, from, to, url);
+        }
     }
 }

@@ -3,8 +3,10 @@
 //! terminal has), or to a file as text, for the checks.
 
 use std::fmt::Write as _;
+use std::num::NonZeroU16;
+use std::sync::Arc;
 
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellDiffOption};
 use ratatui::style::{Modifier, Style};
 
 use crate::text::Glyph;
@@ -27,6 +29,8 @@ struct Cell {
     marks: Marks,
     /// The second cell of the wide glyph before it.
     tail: bool,
+    /// The page the terminal opens from it.
+    link: Option<Arc<str>>,
 }
 
 impl Cell {
@@ -38,6 +42,7 @@ impl Cell {
             bg,
             marks: Marks::default(),
             tail: false,
+            link: None,
         }
     }
 }
@@ -145,6 +150,45 @@ impl Canvas {
         }
     }
 
+    /// Cells `from..to` of row `y` open `url`.
+    pub fn link(&mut self, y: u16, from: u16, to: u16, url: &Arc<str>) {
+        for x in from..to.min(self.width) {
+            if let Some(at) = self.at(x, y) {
+                self.cells[at].link = Some(url.clone());
+            }
+        }
+    }
+
+    /// The text of the link that starts at cell `x` of row `y`, up to where
+    /// the link or the look changes, and the cells it fills; `None` in the
+    /// middle of one. A terminal is given a link whole: ratatui writes only
+    /// the cells that changed, and part of a link would stay plain text.
+    fn linked(&self, x: u16, y: u16) -> Option<(String, u16)> {
+        let first = &self.cells[self.at(x, y)?];
+        let same = |cell: &Cell| {
+            cell.link == first.link
+                && (cell.tail
+                    || (cell.fg, cell.bg, cell.marks) == (first.fg, first.bg, first.marks))
+        };
+        let before = x.checked_sub(1).and_then(|x| self.at(x, y));
+        if before.is_some_and(|at| same(&self.cells[at])) {
+            return None;
+        }
+        let mut text = String::new();
+        let mut width = 0;
+        while let Some(cell) = self.at(x + width, y).map(|at| &self.cells[at]) {
+            if !same(cell) {
+                break;
+            }
+            if !cell.tail {
+                text.push(cell.ch);
+                text.push_str(cell.more.as_deref().unwrap_or_default());
+            }
+            width += 1;
+        }
+        Some((text, width))
+    }
+
     /// The screen into ratatui's buffer, in the colours the terminal has.
     pub fn render(&self, buffer: &mut Buffer, depth: Depth) {
         let area = buffer.area;
@@ -167,6 +211,19 @@ impl Canvas {
                 let mut symbol = String::from(cell.ch);
                 if let Some(more) = &cell.more {
                     symbol.push_str(more);
+                }
+                if let Some(url) = &cell.link {
+                    let Some((text, width)) = self.linked(x, y) else {
+                        // Written with the link's first cell.
+                        target.reset();
+                        continue;
+                    };
+                    // OSC 8. The rows of one address share an id: the
+                    // terminal takes them for one link.
+                    symbol = format!("\x1b]8;id=unharnessed;{url}\x1b\\{text}\x1b]8;;\x1b\\");
+                    if let Some(width) = NonZeroU16::new(width) {
+                        target.set_diff_option(CellDiffOption::ForcedWidth(width));
+                    }
                 }
                 target.set_symbol(&symbol);
                 target.set_style(
