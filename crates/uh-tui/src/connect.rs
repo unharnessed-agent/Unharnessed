@@ -7,6 +7,7 @@
 //! drawn; what the agent says of its providers is in `providers`.
 
 use std::cell::Cell;
+use std::sync::Arc;
 
 use crate::canvas::Canvas;
 use crate::chat::Chat;
@@ -838,10 +839,12 @@ fn page_rows(
         0,
     ));
     rows.push(Row::blank());
+    // The terminal would take the first row alone for the address.
+    let page: Arc<str> = Arc::from(url);
     rows.extend(
         wrap_hard(glyphs(url, Ink::faint(), 0), inner)
             .into_iter()
-            .map(|row| Row::of(Line::of(row))),
+            .map(|row| Row::of(Line::of(row).linked(&page))),
     );
     rows.push(Row::blank());
     rows

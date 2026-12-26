@@ -51,8 +51,8 @@ The model is the faux provider (UNHARNESSED_FAUX_SCRIPT); its cells run in
 a real kernel, whose venv is made once under <out-dir>. Nothing reaches the
 network (the scenarios that have no faux model are given a proxy that
 refuses every connection, and the MCP server a sign-in is tried on is this
-machine's, on a port nothing listens on); the clipboard read is the test's
-own, never the user's (the system's tools are stood in for); the agent's dir and HOME are under
+machine's, on a port nothing listens on); the clipboard read and written is
+the test's own, never the user's (the system's tools are stood in for); the agent's dir and HOME are under
 <out-dir>, and provider keys, tokens and cloud credentials from the
 caller's environment are dropped. Each scenario writes
 <out-dir>/live-<name>.out (each command, the keys, what the emulator's
@@ -163,8 +163,16 @@ class Home:
             name: value
             for name, value in os.environ.items()
             if not name.endswith(("_API_KEY", "_TOKEN")) and not name.startswith(("UNHARNESSED_", "AWS_", "GOOGLE_"))
-            and name != "NO_COLOR"
+            and name not in ("NO_COLOR", "SSH_CONNECTION", "SSH_TTY")
         }
+        # What the system's tool is given for the clipboard lands in a file.
+        self.copied = self.base / "copied"
+        system = self.base / "system"
+        system.mkdir()
+        for tool in ("pbcopy", "wl-copy", "xclip"):
+            (system / tool).write_text(f"#!/bin/sh\ncat > '{self.copied}'\n")
+            (system / tool).chmod(0o755)
+        self.env["PATH"] = f"{system}:{self.env['PATH']}"
         self.env.update(
             UNHARNESSED_KERNEL_VENV=str(OUT / "kernel-venv"),
             UNHARNESSED_OFFLINE="1",
@@ -586,6 +594,13 @@ def scenario_providers(state):
     copies = re.findall(rb"\x1b\]52;c;([A-Za-z0-9+/=]+)\x07", term.raw)
     check("providers: the address is copied through the terminal",
           [base64.b64decode(copy).decode() for copy in copies] == urls and "Copied" in term.text(), copies)
+    check("providers: the address is given to the system's clipboard too, for a terminal that does not take it",
+          home.copied.exists() and [home.copied.read_text()] == urls,
+          home.copied.read_text() if home.copied.exists() else "nothing given")
+    links = dict.fromkeys(re.findall(rb"\x1b\]8;id=unharnessed;([^\x1b]+)\x1b\\([^\x1b]+)\x1b\]8;;\x1b\\", term.raw))
+    check("providers: each row of the address is a link to the whole of it",
+          len(links) > 1 and [{url.decode() for url, _ in links}] == [set(urls)]
+          and "".join(text.decode() for _, text in links) == urls[0], links)
     term.click_on("Signed in, but nothing happens?", "on the other way")
     check("providers: the sign-in's other way opens on a field for the address the browser ended on",
           term.waits("your browser ended on", "the other way open") and "Continue" in term.text())
@@ -615,6 +630,19 @@ def scenario_providers(state):
     check("providers: no sign-in page was opened that the user did not ask for", sent(record, "_unharnessed/providers/login_open") == [])
     term.keys("\x11", "Ctrl+Q")
     check("providers: Ctrl+Q leaves from the providers, the terminal given back", term.exit() == 0 and term.given_back())
+
+    home.copied.unlink(missing_ok=True)
+    home.env["SSH_CONNECTION"] = "192.0.2.1 50000 192.0.2.2 22"
+    term = Terminal(trace, home, [])
+    term.waits("API keys", "the providers, over SSH")
+    term.click_on("Anthropic (Claude Pro/Max)", "on a subscription")
+    term.waits("Copy the address", "a browser sign-in under way")
+    term.click_on("Copy the address", "on Copy the address")
+    term.settles("the address copied", 1)
+    check("providers: over SSH the address goes through the terminal alone",
+          b"\x1b]52;c;" in term.raw and not home.copied.exists())
+    term.keys("\x11", "Ctrl+Q")
+    term.exit()
 
 
 # What the faux model answers in the message box's scenario: two turns that each wait in a cell.
