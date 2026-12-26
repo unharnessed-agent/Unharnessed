@@ -1,13 +1,13 @@
 //! The AI library's OAuth flows (TS `packages/ai/src/utils/oauth`):
-//! the `ChatGPT` Plus/Pro (Codex Subscription) provider — the PKCE
-//! authorization request, the localhost callback server, the token
-//! exchange, the JWT account-id claim, and the token refresh — plus the
+//! the sign-in with `ChatGPT` for open-source apps (the registration, its
+//! localhost callback server, the ID token's checks, the refresh), the
+//! refresh of the Codex Subscription credentials it replaced — plus the
 //! Anthropic (Claude Pro/Max) PKCE flow with its own localhost
 //! callback, the GitHub Copilot device flow with the client
 //! impersonation headers and the post-login model-policy pass, and the
 //! xAI (Grok) device flow with strict response validation.
 //!
-//! The flows are transport-agnostic: the Codex flow issues its token
+//! The flows are transport-agnostic: the Codex refresh issues its token
 //! requests through the [`CodexHttp`] seam, the others through
 //! [`ProviderHttp`] (the JSON bodies, the GETs, and the custom
 //! headers their TS `fetch` shapes carry), so tests script the
@@ -17,6 +17,7 @@
 mod anthropic;
 mod anthropic_callback;
 mod callback;
+mod chatgpt;
 mod github_copilot;
 mod openai_codex;
 mod pkce;
@@ -29,14 +30,15 @@ pub use anthropic::{
     LOGIN_CANCELLED as ANTHROPIC_LOGIN_CANCELLED,
 };
 pub use callback::CodexCallbackServer;
+pub use chatgpt::{
+    login_chatgpt, refresh_chatgpt_tokens, ChatgptAccount, ChatgptTokens, CHATGPT_PLAN_BASE_URL,
+    LOGIN_CANCELLED as CHATGPT_LOGIN_CANCELLED,
+};
 pub use github_copilot::{
     get_github_copilot_base_url, login_github_copilot, refresh_github_copilot_token,
     CopilotCredentials, LOGIN_CANCELLED as COPILOT_LOGIN_CANCELLED,
 };
-pub use openai_codex::{
-    login_openai_codex, refresh_openai_codex_token, CodexLoginUi, OAuthCredentials,
-    DEFAULT_ORIGINATOR, LOGIN_CANCELLED,
-};
+pub use openai_codex::{refresh_openai_codex_token, OAuthCredentials};
 pub use provider_http::{
     ProviderHttp, ProviderHttpMethod, ProviderHttpRequest, ProviderHttpResponse,
     ReqwestProviderHttp,

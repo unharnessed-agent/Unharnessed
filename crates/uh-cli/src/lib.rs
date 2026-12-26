@@ -34,7 +34,6 @@ pub(crate) mod args;
 pub(crate) use uh_daemon::{auth_panel, provider_auth};
 #[allow(dead_code)]
 pub(crate) mod client_auth;
-pub(crate) mod codex_subscription_login;
 pub(crate) mod command_registry;
 pub(crate) mod config;
 pub(crate) mod file_processor;

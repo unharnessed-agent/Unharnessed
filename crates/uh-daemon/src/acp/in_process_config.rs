@@ -722,11 +722,19 @@ pub(super) async fn refresh_after_auth_change(
         // switch the harness off it.
         let scripted =
             current.provider == "faux" && std::env::var_os("UNHARNESSED_FAUX_SCRIPT").is_some();
-        let available = scripted
-            || models
-                .iter()
-                .any(|model| model.provider == current.provider && model.id == current.id);
-        if available {
+        let listed = models
+            .iter()
+            .find(|model| model.provider == current.provider && model.id == current.id);
+        // A new sign-in can serve the same model elsewhere (ChatGPT's plan
+        // on the API, Codex's backend before it).
+        let moved = listed
+            .filter(|model| model.api != current.api || model.base_url != current.base_url)
+            .cloned();
+        if let Some(model) = moved.filter(|_| !scripted) {
+            if let Err(error) = apply_in_process_model_switch(&session, mode, model).await {
+                eprintln!("uh-daemon: following the model's new sign-in failed: {error:#}");
+            }
+        } else if scripted || listed.is_some() {
             refresh_credentials(mode, &current).await;
         } else if let Some(next) = uh_core::models::find_preferred_default_model(&models)
             .or(models.first())
