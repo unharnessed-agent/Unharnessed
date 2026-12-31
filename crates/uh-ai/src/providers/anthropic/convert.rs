@@ -205,20 +205,29 @@ pub fn convert_messages(
             Message::ToolResult(_tool_result) => {
                 // Collect all consecutive toolResult messages into one user turn.
                 let mut tool_results: Vec<Value> = Vec::new();
+                // The API refuses an image inside a failed result; it goes
+                // after the results, which must come first in the turn.
+                let mut failed_images: Vec<Value> = Vec::new();
                 let mut j = index;
                 while j < transformed.len() {
                     let Message::ToolResult(result) = &transformed[j] else {
                         break;
                     };
+                    let mut converted = convert_content_blocks(&result.content);
+                    if let (true, Value::Array(blocks)) = (result.is_error, &mut converted) {
+                        failed_images
+                            .extend(blocks.extract_if(.., |block| block["type"] == "image"));
+                    }
                     tool_results.push(json!({
                         "type": "tool_result",
                         "tool_use_id": result.tool_call_id,
-                        "content": convert_content_blocks(&result.content),
+                        "content": converted,
                         "is_error": result.is_error,
                     }));
                     j += 1;
                 }
                 index = j;
+                tool_results.append(&mut failed_images);
                 params.push(json!({
                     "role": "user",
                     "content": tool_results,
